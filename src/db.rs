@@ -1,60 +1,78 @@
-use uuid::Uuid;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
 
-use crate::node::MemoryNode;
-use crate::storage::Storage;
+use crate::table::{Table, Row};
+use crate::value::Value;
 use crate::vector::cosine_similarity;
+use crate::query::parser::SqlQuery;
 
-pub struct MemoryDB {
-    storage: Storage,
-    nodes: Vec<MemoryNode>,
+pub struct Database {
+    pub tables: HashMap<String, Table>,
 }
 
-impl MemoryDB {
-    pub fn new(path: &str) -> Self {
-        let storage = Storage::new(path);
-
-        let nodes = if std::path::Path::new(path).exists() {
-            storage.load_all()
-        } else {
-            Vec::new()
-        };
-
-        Self { storage, nodes }
+impl Database {
+    pub fn new() -> Self {
+        Self {
+            tables: HashMap::new(),
+        }
     }
 
-    pub fn insert(&mut self, content: String, embedding: Vec<f32>) {
-        let node = MemoryNode {
-            id: Uuid::new_v4(),
-            content,
-            embedding,
-            created_at: now(),
-        };
-
-        self.storage.append(&node);
-        self.nodes.push(node);
+    pub fn create_table(&mut self, name: &str, columns: Vec<String>) {
+        self.tables.insert(name.to_string(), Table::new(name, columns));
     }
 
-    pub fn search(&self, query: &[f32], k: usize) -> Vec<&MemoryNode> {
-        let mut scored: Vec<_> = self.nodes.iter()
-            .map(|n| {
-                let score = cosine_similarity(&n.embedding, query);
-                (n, score)
-            })
-            .collect();
-
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-
-        scored.into_iter()
-            .take(k)
-            .map(|(n, _)| n)
-            .collect()
+    pub fn insert(&mut self, table: &str, row: Row) {
+        if let Some(t) = self.tables.get_mut(table) {
+            t.insert(row);
+        }
     }
-}
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
+    pub fn execute(
+        &self,
+        query: SqlQuery,
+        embedding: Option<Vec<f32>>,
+    ) -> Vec<&Row> {
+        let table = self.tables.get(&query.table).unwrap();
+
+        let mut rows: Vec<&Row> = table.rows.iter().collect();
+
+        // WHERE
+        if let Some((col, val)) = &query.where_clause {
+            rows = rows.into_iter()
+                .filter(|r| r.get(col) == Some(val))
+                .collect();
+        }
+
+        // ORDER BY
+        if let Some(col) = &query.order_by {
+            if col == "similarity" {
+                if let Some(embed) = &embedding {
+                    rows.sort_by(|a, b| {
+                        let va = match a.get("embedding") {
+                            Some(Value::Vector(v)) => v,
+                            _ => return std::cmp::Ordering::Equal,
+                        };
+
+                        let vb = match b.get("embedding") {
+                            Some(Value::Vector(v)) => v,
+                            _ => return std::cmp::Ordering::Equal,
+                        };
+
+                        let sa = cosine_similarity(va, embed);
+                        let sb = cosine_similarity(vb, embed);
+
+                        sb.partial_cmp(&sa).unwrap()
+                    });
+                }
+            } else {
+                rows.sort_by(|a, b| {
+                    let va = a.get(col);
+                    let vb = b.get(col);
+                    format!("{:?}", vb).cmp(&format!("{:?}", va))
+                });
+            }
+        }
+
+        rows.truncate(query.limit);
+        rows
+    }
 }
