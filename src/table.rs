@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use serde::{Serialize, Deserialize};
 use crate::value::Value;
 
-pub type Row = HashMap<String, Value>;
+pub type Row = BTreeMap<String, Value>;
 
+#[derive(Serialize, Deserialize)]
 pub struct Table {
     pub name: String,
     pub columns: Vec<String>,
@@ -16,9 +18,5 @@ impl Table {
             columns,
             rows: Vec::new(),
         }
-    }
-
-    pub fn insert(&mut self, row: Row) {
-        self.rows.push(row);
     }
 }
